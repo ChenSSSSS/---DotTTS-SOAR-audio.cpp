@@ -16,6 +16,7 @@ DotTTS 拼接脚本 merge_dotts_lufs.py 使用说明
 默认拼接参数
 ------------
 段内间隔 0.36s，段间间隔 1.0s
+最终音频开头/结尾各加 2.0s 静音（--lead-silence-s / --tail-silence-s）
 淡入淡出 10ms
 静音裁剪 -55 dBFS，保留余量 20ms
 响度目标 -22.8 LUFS

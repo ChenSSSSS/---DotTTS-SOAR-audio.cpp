@@ -30,6 +30,8 @@ DotTTS 分段音频合并脚本（K加权 LUFS 版）
 可调参数（括号内为默认值）：
   --intra-gap       同一自然段内相邻块之间的静音秒数（0.36）
   --inter-gap       不同自然段之间的静音秒数（1.0）
+  --lead-silence-s  最终音频开头额外静音秒数（2.0）
+  --tail-silence-s  最终音频结尾额外静音秒数（2.0）
   --fade-ms         每段首尾升余弦淡入/淡出毫秒（10.0）
   --trim-db         裁掉每段首尾低于该 dBFS 的静音（-55.0）；设很低如 -120 近似关闭
   --trim-margin-ms  裁切时语音边界外保留余量毫秒（20.0）
@@ -450,6 +452,10 @@ def main():
     ap.add_argument("--out", required=True, help="输出完整 WAV 路径")
     ap.add_argument("--intra-gap", type=float, default=0.36, help="自然段内块间静音秒数，默认 0.36")
     ap.add_argument("--inter-gap", type=float, default=1.0, help="自然段间静音秒数，默认 1.0")
+    ap.add_argument("--lead-silence-s", type=float, default=2.0,
+                    help="最终音频开头额外静音秒数，默认 2.0")
+    ap.add_argument("--tail-silence-s", type=float, default=2.0,
+                    help="最终音频结尾额外静音秒数，默认 2.0")
     ap.add_argument("--fade-ms", type=float, default=10.0, help="首尾淡入淡出毫秒，默认 10")
     ap.add_argument("--trim-db", type=float, default=-55.0, help="首尾静音裁剪阈值 dBFS，默认 -55")
     ap.add_argument("--trim-margin-ms", type=float, default=20.0, help="静音裁剪保留余量毫秒，默认 20")
@@ -484,8 +490,8 @@ def main():
     else:
         manifest_path = find_manifest(seg_dir)
         print(f"[manifest] 自动使用: {manifest_path}", flush=True)
-    if args.intra_gap < 0 or args.inter_gap < 0 or args.fade_ms < 0:
-        raise SystemExit("[error] 间隔/淡入淡出参数不能为负")
+    if args.intra_gap < 0 or args.inter_gap < 0 or args.fade_ms < 0 or args.lead_silence_s < 0 or args.tail_silence_s < 0:
+        raise SystemExit("[error] 间隔/淡入淡出/首尾静音参数不能为负")
 
     _meta, segs = load_manifest(manifest_path)  # meta 不参与合并参数，只读取 segments
     segs = normalize_segments(segs)
@@ -533,7 +539,12 @@ def main():
         wo.setsampwidth(2)
         wo.setframerate(sr_out)
 
+    lead_samples = int(round(args.lead_silence_s * sr_out))
+    tail_samples = int(round(args.tail_silence_s * sr_out))
     try:
+        if wo is not None and lead_samples > 0:
+            wo.writeframes(b"\x00\x00" * lead_samples)
+        total_samples += lead_samples
         for s in segs:
             idx = int(s.get("index", s.get("idx")))
             p = os.path.join(seg_dir, s["file"])
@@ -613,6 +624,9 @@ def main():
                 capped_count += 1
                 capped_ids.append(idx)
             prev = s
+        if wo is not None and tail_samples > 0:
+            wo.writeframes(b"\x00\x00" * tail_samples)
+        total_samples += tail_samples
         if wo is not None:
             wo.close()
             wo = None
@@ -627,7 +641,7 @@ def main():
     dur_s = total_samples / float(sr_out)
     print(f"[merge] 段数={len(segs)} 输出={out_path if not args.dry_run else '(dry-run 未写文件)'}", flush=True)
     print(f"[merge] 采样率={sr_out}Hz 单声道 总时长={dur_s:.2f}s ({dur_s/60:.2f}分)", flush=True)
-    print(f"[merge] 间隔：段内={args.intra_gap}s ({intra_count}处)，段间={args.inter_gap}s ({inter_count}处)", flush=True)
+    print(f"[merge] 间隔：段内={args.intra_gap}s ({intra_count}处)，段间={args.inter_gap}s ({inter_count}处)，首尾静音={args.lead_silence_s}s/{args.tail_silence_s}s", flush=True)
     print(f"[merge] 淡入淡出={args.fade_ms}ms，首尾静音裁剪阈值={args.trim_db}dBFS，余量={args.trim_margin_ms}ms", flush=True)
     if args.no_loudness:
         print("[merge] 响度：未统一（--no-loudness）", flush=True)

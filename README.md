@@ -117,6 +117,7 @@ python batch_dots.py --force
 ### merge_dotts_lufs.py
 
 - 默认段内间隔 0.36s、段间间隔 1.0s；
+- 最终音频开头和结尾各加 2.0s 静音；
 - 淡入淡出 10ms，首尾裁剪 -55dB 静音；
 - 目标响度 -22.8 LUFS，true peak 上限 -1.0 dBTP；
 - 默认开启 24dB 阈值尖峰局部清洗；
