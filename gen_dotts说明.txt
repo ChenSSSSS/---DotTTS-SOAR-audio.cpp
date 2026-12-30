@@ -1,0 +1,55 @@
+DotTTS 生成脚本 gen_dotts.py 使用说明
+====================================
+
+用途
+----
+按 B 方案把文本切成自然段/句子块，逐段调用 DotTTS SOAR q8_0 生成 48k 单声道 WAV。
+默认常驻 server 模式，支持断点续跑，自动跳过已有有效音频。
+
+默认路径（均相对于本脚本所在目录）
+----------------------------------
+参考音频：参考文件夹\小驴鹅声音-1_四句清洗_只清洗不降噪_44k_间隔0.36s.wav
+参考文本：参考文件夹\小驴鹅声音-1_四句清洗_文本.txt
+CLI：audio.cpp工具\audiocpp_cli.exe
+Server：audio.cpp工具\audiocpp_server.exe
+模型：models\DotTTS-SOAR-GGUF\dots-tts-soar-q8_0.gguf
+注意：包内不包含模型，运行前必须把模型放到上述位置，或运行时用 --model 指定。
+
+运行环境需要
+------------
+1) Windows x64；
+2) 支持 Vulkan 的显卡驱动；
+3) audio.cpp工具 内已带 VC++ 运行库 DLL 和 model_specs，不需要额外安装 VC 运行库；
+4) Python 3；
+5) 模型文件（需自行放入，不随包附带）。
+
+常用参数
+--------
+--text        目标文本文件（可传单篇文本）
+--out-dir     分段音频与 plan.json 输出目录
+--max-tokens  自动 max_tokens 的上限，默认 256
+--reference-cache-slots  默认 1，可改大或设为 0
+--transport   server（默认，常驻 server）或 cli（逐段启动 CLI）
+--progress    auto / single / lines
+--guidance    默认 1.0
+--speaker     默认 3.0
+--target-chars / --max-chars  默认 110 / 130
+--seed        不传则每段随机，写入 plan.json
+--force       强制重新生成所有段
+--dry-run     只检查/显示，不生成
+
+自动 max_tokens 公式
+--------------------
+prompt_patches = ceil(参考音频时长秒 / 0.16)   # 当前参考约 71
+payload = max(24, ceil(文本字数 * 1.9))
+实际值 = min(--max-tokens, prompt_patches + payload)
+--max-tokens 必须大于 prompt_patches，否则会提前报错。
+
+示例
+----
+python gen_dotts.py --text "..\文本文件夹\09-迷雾之子-卷一-第1章-第08节.txt" ^
+  --out-dir "..\输出文件夹\_work\09-迷雾之子-卷一-第1章-第08节\segments" ^
+  --log-dir "..\输出文件夹\_work\09-迷雾之子-卷一-第1章-第08节\logs" ^
+  --progress single
+
+单独运行时可省略 --ref-wav / --ref-txt，默认使用 参考文件夹 内的文件。

@@ -1,0 +1,131 @@
+# 基于audio.cpp-vulkan与 DotTTS 有声书生成与拼接工具包
+
+本工具包用audio.cpp原仓库的镜像https://modelscope.cn/models/audio-cpp/audio.cpp-gguf/tree/master/DotTTS-SOAR-GGUF中下载的 DotTTS-SOAR-q8_0 与修改后重新编译的audio.cpp-v0.9.9-vulkan 将文本切成分段音频，再统一响度并拼接为最终 WAV。实测 RX6600 可跑,大概20秒的音频生成时间是55秒左右.
+
+
+**且仅支持这个模型与release中经过修改的audio.cpp.源码相较原版改动很小,为https://github.com/ChenSSSSS/audio.cpp.**
+
+**仅支持-vulkan.其他显环境没试过.**
+
+当前(2026-12-29)的原版audio.cpp无法在不重新加载模型的情况下批量处理音频(显存占用释放有问题导致爆显存).经修改的不需每次请求都重新加载模型,显存也正常.
+
+## 目录结构
+
+```text
+根文件夹\
+  audio.cpp工具\              # audio.cpp 可执行文件、DLL、model_specs、tools（不含模型）
+  models\                     # 模型目录（不随包附带，需自行放置）
+    DotTTS-SOAR-GGUF      dots-tts-soar-q8_0.gguf
+  文本文件夹\                 # 待生成文本（当前为示例 txt）
+  参考文件夹\                 # 参考音频与参考文本,已有文件只做为示例
+  输出文件夹\                 # 最终音频与 _work 中间文件
+  gen_dotts.py                # 分段生成脚本
+  merge_dotts_lufs.py         # 拼接与响度统一脚本
+  batch_dots.py               # 批量自动生成+拼接脚本
+  批量总脚本.bat              # 双击入口
+  README.md
+  gen_dotts说明.txt
+  merge_dotts_lufs说明.txt
+  batch_dots说明.txt
+```
+
+## 环境要求
+
+- 64 位 Windows；
+- 支持 Vulkan 的显卡驱动（`vulkan-1.dll` 由显卡驱动提供）；
+- `audio.cpp工具` 已包含程序所需 VC++ 运行库和 ggml DLL，无需再安装 VC 运行库；
+- **audio.cpp要用我的,原仓库的会爆显存.**
+- Python 3；
+- `numpy`（拼接脚本需要，可执行 `pip install numpy`）(不想装numpy就把响度统一和降噪相关代码删了)；
+- 模型文件（需自行放到 `models\DotTTS-SOAR-GGUF\dots-tts-soar-q8_0.gguf`，或运行时用 `--model` 指定）；
+- ffmpeg 可选，不安装不影响功能；仅在 PATH 有 ffmpeg 时多做一次 ebur128 对照复测。
+
+## 快速开始
+
+0. 放好参考音频和参考文本(建议10秒左右,当前已有参考文件只做示例占位,无实际功能),根据实际名字修改在batch_dots.py里的几个DEFAULT参数,或作为参数直接放到总脚本里.
+
+1. 确认模型在：
+   ```text
+   打包\models\DotTTS-SOAR-GGUF\dots-tts-soar-q8_0.gguf
+   ```
+2. 将正式文本编好序号号放入 `文本文件夹`（当前为示例文本）；
+3. 先查看将处理哪些文本：
+   ```bat
+   python batch_dots.py --dry-run
+   ```
+4. 运行全部缺失文本：
+   ```bat
+   python batch_dots.py
+   ```
+   或直接双击 `批量总脚本.bat`。
+5. 输出在 `输出文件夹` 根目录下。
+
+## 输出命名规则
+
+最终音频文件名由文本文件名开头的编号补足 4 位，并加 `-lufs.wav`：
+
+```text
+01-示例.txt                    -> 0001-示例-lufs.wav
+01-迷雾之子-卷一-楔子.txt      -> 0001-迷雾之子-卷一-楔子-lufs.wav
+09-迷雾之子-卷一-第1章-第08节.txt -> 0009-迷雾之子-卷一-第1章-第08节-lufs.wav
+40-迷雾之子-卷一-尾声.txt      -> 0040-迷雾之子-卷一-尾声-lufs.wav
+```
+
+兼容旧命名：如果输出目录已有有效的无编号 `<名称>-lufs.wav` 或 `<名称>.wav`，也会视为已完成并跳过。
+
+## 中间文件结构
+
+生成后自己听有没有问题,有问题就去_work里找出问题的文件,删掉,并删掉对应的拼接后的音频文件.然后重跑.
+
+没有问题的话可以删掉中间文件.
+
+```text
+输出文件夹  0001-示例-lufs.wav
+  _work    01-示例      segments\      # 分段短音频、plan.json、运行汇总
+      logs\          # server 日志、失败日志
+    logs      batch_YYYYMMDD_HHMMSS.log
+```
+
+## 常用参数
+
+### batch_dots.py
+
+```bat
+python batch_dots.py --dry-run
+python batch_dots.py --limit 1
+python batch_dots.py --continue-on-error
+python batch_dots.py --force
+```
+
+- `--dry-run`：只列出跳过/待处理文本，不生成；
+- `--limit N`：只处理后 N 个缺失文本；
+- `--continue-on-error`：某个文本失败后继续后续文本；
+- `--force`：忽略已有最终音频重新处理（已有有效分段仍会断点复用）；
+- `--verbose`：显示脚本命令和子脚本完整终端输出（默认底部单行刷新当前段/文本耗时，详细输出保存在各文本 logs\gen.log、logs\merge.log）；
+- `--transport server|cli`：默认 `server`；
+- `--max-tokens`：自动 max_tokens 上限，默认 256；
+- `--reference-cache-slots`：默认 1。
+
+### gen_dotts.py
+
+- 默认通过 `audio.cpp工具udiocpp_server.exe` 常驻逐段生成；
+- 支持 `--transport cli` 回退到逐段 CLI；
+- 每段实际 `max_tokens = min(cap, prompt_patches + max(24, ceil(字数*1.9)))`，
+  其中 `prompt_patches = ceil(参考音频时长/0.16)`（当前参考约 71）；
+- 已完成分段和 `plan.json` 可用于断点续跑。
+
+### merge_dotts_lufs.py
+
+- 默认段内间隔 0.36s、段间间隔 1.0s；
+- 淡入淡出 10ms，首尾裁剪 -55dB 静音；
+- 目标响度 -22.8 LUFS，true peak 上限 -1.0 dBTP；
+- 默认开启 24dB 阈值尖峰局部清洗；
+- 需要 Python + numpy，不强制需要 ffmpeg。
+
+## 注意事项
+
+- 模型未随包附带，必须放到 `models\DotTTS-SOAR-GGUF\` 或使用 `--model` 指定；
+- 没有 Vulkan 驱动时默认后端不能运行；
+- 当前 `输出文件夹` 中已有示例测试输出，实际生成时可按需清理。
+
+更多细节见根目录三个 `*说明.txt`。
