@@ -1,13 +1,15 @@
-# 基于audio.cpp-vulkan与 DotTTS 有声书生成与拼接工具包
+# 基于audio.cpp-vulkan与 DotTTS 模型的有声书生成与拼接工具包
 
-本工具包用audio.cpp原仓库的镜像https://modelscope.cn/models/audio-cpp/audio.cpp-gguf/tree/master/DotTTS-SOAR-GGUF中下载的 DotTTS-SOAR-q8_0 与修改后重新编译的audio.cpp-v0.9.9-vulkan 将文本切成分段音频，再统一响度并拼接为最终 WAV。实测 RX6600 可跑,大概20秒的音频生成时间是55秒左右.
+本工具包用 [audio.cpp原仓库的镜像](https://modelscope.cn/models/audio-cpp/audio.cpp-gguf/tree/master/DotTTS-SOAR-GGUF) 中下载的 DotTTS-SOAR-q8_0 与高于但不包括 [v0.9.10-preview](https://github.com/0xShug0/audio.cpp/releases/tag/v0.9.10-preview) 版本的audio.cpp-vulkan 将文本切成分段音频，再统一响度并拼接为最终 WAV。实测 RX6600 可跑,大概20秒的音频生成时间是55秒左右.
 
 
-**且仅支持这个模型与release中经过修改的audio.cpp.源码相较原版改动很小,为https://github.com/ChenSSSSS/audio.cpp.**
+**仅测试过这个 Dots-tts-SOAR 模型与高于但不包括 [v0.9.10-preview](https://github.com/0xShug0/audio.cpp/releases/tag/v0.9.10-preview) 的vulkan版本.**
 
-**仅支持-vulkan.其他显环境没试过.**
+**其他环境没试过,换模型的话,应该只要改改参数就能用.**
 
-当前(2026-12-29)的原版audio.cpp无法在不重新加载模型的情况下批量处理音频(显存占用释放有问题导致爆显存).经修改的不需每次请求都重新加载模型,显存也正常.
+release中不包含模型文件,需单独下载.  
+需要额外准备的有:模型文件,参考音频与参考文本.
+当前(2026-12-29)的原版audio.cpp无法在不重新加载模型的情况下批量处理音频(显存占用释放有问题导致爆显存).如果不用本release包的话,务必用高于0.9.10-preview的版本
 
 ## 目录结构
 
@@ -34,10 +36,10 @@
 - 64 位 Windows；
 - 支持 Vulkan 的显卡驱动（`vulkan-1.dll` 由显卡驱动提供）；
 - `audio.cpp工具` 已包含程序所需 VC++ 运行库和 ggml DLL，无需再安装 VC 运行库；
-- **audio.cpp要用我的,原仓库的会爆显存.**
+- ~~audio.cpp要用我的,原仓库的会爆显存.~~
 - Python 3；
 - `numpy`（拼接脚本需要，可执行 `pip install numpy`）(不想装numpy就把响度统一和降噪相关代码删了)；
-- 模型文件（需自行放到 `models\DotTTS-SOAR-GGUF\dots-tts-soar-q8_0.gguf`，或运行时用 `--model` 指定）；
+- 模型文件（需自行下载放到 `models\DotTTS-SOAR-GGUF\dots-tts-soar-q8_0.gguf`，或运行时用 `--model` 指定）；
 - ffmpeg 可选，不安装不影响功能；仅在 PATH 有 ffmpeg 时多做一次 ebur128 对照复测。
 
 ## 快速开始
@@ -77,7 +79,7 @@
 
 生成后自己听有没有问题,有问题就去_work里找出问题的文件,删掉,并删掉对应的拼接后的音频文件.然后重跑.
 
-没有问题的话可以删掉中间文件.
+没有问题的话记得删掉中间文件.
 
 ```text
 输出文件夹  0001-示例-lufs.wav
