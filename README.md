@@ -1,15 +1,19 @@
 # 基于audio.cpp-vulkan与 DotTTS 模型的有声书生成与拼接工具包
 
-本工具包用 [audio.cpp原仓库的镜像](https://modelscope.cn/models/audio-cpp/audio.cpp-gguf/tree/master/DotTTS-SOAR-GGUF) 中下载的 DotTTS-SOAR-q8_0 与高于但不包括 [v0.9.10-preview](https://github.com/0xShug0/audio.cpp/releases/tag/v0.9.10-preview) 版本的audio.cpp-vulkan 将文本切成分段音频，再统一响度并拼接为最终 WAV。实测 RX6600 可跑,大概20秒的音频生成时间是55秒左右.
+本工具包用 [audio.cpp原仓库的镜像](https://modelscope.cn/models/audio-cpp/audio.cpp-gguf/tree/master/DotTTS-SOAR-GGUF) 中下载的 DotTTS-SOAR-q8_0 与高于但不包括 [v0.9.10-preview](https://github.com/0xShug0/audio.cpp/releases/tag/v0.9.10-preview) 版本的audio.cpp-vulkan 将文本切成分段音频，再统一响度并拼接为最终 WAV。实测 RX6600 可跑,大概20秒的音频生成时间是45-60秒左右.
 
 
 **仅测试过这个 Dots-tts-SOAR 模型与高于但不包括 [v0.9.10-preview](https://github.com/0xShug0/audio.cpp/releases/tag/v0.9.10-preview) 的vulkan版本.**
 
 **其他环境没试过,换模型的话,应该只要改改参数就能用.**
 
-release中不包含模型文件,需单独下载.  
+
+  
 需要额外准备的有:模型文件,参考音频与参考文本.
-当前(2026-12-29)的原版audio.cpp无法在不重新加载模型的情况下批量处理音频(显存占用释放有问题导致爆显存).如果不用本release包的话,务必用高于0.9.10-preview的版本
+
+
+
+~~当前(2026-12-29)的原版audio.cpp无法在不重新加载模型的情况下批量处理音频(显存占用释放有问题导致爆显存).~~如果不用本release包的话,务必用高于0.9.10-preview的版本
 
 ## 目录结构
 
@@ -48,9 +52,9 @@ release中不包含模型文件,需单独下载.
 
 1. 确认模型在：
    ```text
-   打包\models\DotTTS-SOAR-GGUF\dots-tts-soar-q8_0.gguf
+   models\DotTTS-SOAR-GGUF\dots-tts-soar-q8_0.gguf
    ```
-2. 将正式文本编好序号号放入 `文本文件夹`（当前为示例文本）；
+2. **将正式文本编好序号**放入 `文本文件夹`（当前为示例文本）；
 3. 先查看将处理哪些文本：
    ```bat
    python batch_dots.py --dry-run
@@ -82,10 +86,14 @@ release中不包含模型文件,需单独下载.
 没有问题的话记得删掉中间文件.
 
 ```text
-输出文件夹  0001-示例-lufs.wav
-  _work    01-示例      segments\      # 分段短音频、plan.json、运行汇总
-      logs\          # server 日志、失败日志
-    logs      batch_YYYYMMDD_HHMMSS.log
+输出文件夹   
+    0001-示例-lufs.wav
+    _work   
+        01-示例      
+            segments\      # 分段短音频、plan.json、运行汇总
+            logs\          # server 日志、失败日志
+        logs      
+            batch_YYYYMMDD_HHMMSS.log
 ```
 
 ## 常用参数
@@ -130,5 +138,7 @@ python batch_dots.py --force
 - 模型未随包附带，必须放到 `models\DotTTS-SOAR-GGUF\` 或使用 `--model` 指定；
 - 没有 Vulkan 驱动时默认后端不能运行；
 - 当前 `输出文件夹` 中已有示例测试输出，实际生成时可按需清理。
+- 生成的中间文件在`输出文件夹\_work`中.检查音频后需手动清理.
+- 正式文本需在文件名开头编好序号.
 
 更多细节见根目录三个 `*说明.txt`。
