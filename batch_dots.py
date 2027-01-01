@@ -134,6 +134,13 @@ def fit_line(text, cols):
     return "".join(out)
 
 
+def format_duration(seconds, decimals=1):
+    seconds = max(0.0, float(seconds))
+    total = int(round(seconds))
+    mm, ss = divmod(total, 60)
+    return f"{seconds:.{decimals}f}s ({mm:02d}:{ss:02d})"
+
+
 def text_sort_key(name):
     m = re.match(r"^(\d+)", name)
     return (0, int(m.group(1)), name) if m else (1, 0, name)
@@ -427,7 +434,7 @@ def run_video_only(args, texts, output_dir):
             msg = f"[OK] {os.path.basename(txt)} -> {os.path.basename(out_video)} 视频用时={time.time()-t0:.1f}s"
             log_line(msg)
             if not args.verbose:
-                print(f"[视频完成] {os.path.basename(txt)} 用时={time.time()-t0:.1f}s 输出={os.path.basename(out_video)}", flush=True)
+                print(f"[视频完成] {os.path.basename(txt)} 用时={format_duration(time.time()-t0, 1)} 输出={os.path.basename(out_video)}", flush=True)
     except KeyboardInterrupt:
         overall_rc = 130
         log_line("[interrupted] 用户中断")
@@ -632,7 +639,7 @@ def main():
                 line = (
                     f"[文本 {state['text_idx']}/{state['total_texts']} | "
                     f"段 {state['seg']}/{total_segs}] "
-                    f"当前段 {seg_s:.0f}s | 当前文本 {text_s:.0f}s | {state['name']}"
+                    f"当前段 {seg_s:.0f}s | 当前文本 {format_duration(text_s, 0)} | {state['name']}"
                 )
                 cols = max(20, min(300, shutil.get_terminal_size((120, 20)).columns))
                 sys.stdout.write("\r" + fit_line(line, cols))
@@ -645,10 +652,7 @@ def main():
                     return
                 if t.startswith("[plan]"):
                     emit_above(t)
-                    m = re.search(r"总段数=(\d+)", t)
-                    if m:
-                        state["total_segs"] = int(m.group(1))
-                    m = re.search(r"新建计划: (\d+) 段", t)
+                    m = re.search(r"待生成/重做=(\d+)", t)
                     if m:
                         state["total_segs"] = int(m.group(1))
                     return
@@ -657,11 +661,12 @@ def main():
                     return
                 m = re.match(r"^\[run (\d+)/(\d+) 段(\d+)\] 当前段已跑 (\d+)s", t)
                 if m:
-                    state["total_segs"] = int(m.group(2))
-                    seg_no = int(m.group(3))
+                    seg_seq = int(m.group(1))
+                    total_todo = int(m.group(2))
                     cur_s = float(m.group(4))
-                    if state["seg"] != seg_no:
-                        state["seg"] = seg_no
+                    state["total_segs"] = total_todo
+                    if state["seg"] != seg_seq:
+                        state["seg"] = seg_seq
                         state["seg_start"] = time.time() - cur_s
                     return
                 m = re.match(
@@ -759,9 +764,9 @@ def main():
                 if not args.verbose:
                     final_dur = wav_duration_s(final_path)
                     emit_above(
-                        f"[文本完成] {os.path.basename(txt)} 时长={final_dur:.2f}s "
-                        f"用时={time.time()-text_start_wall:.1f}s 输出={os.path.basename(final_path)} "
-                        f"(跳过归一化:无ffmpeg)"
+                        f"[文本完成] {os.path.basename(txt)} 时长={format_duration(final_dur, 2)} "
+                        f"用时={format_duration(time.time()-text_start_wall, 1)} "
+                        f"输出={os.path.basename(final_path)} (跳过归一化:无ffmpeg)"
                     )
                 continue
 
@@ -814,8 +819,9 @@ def main():
             if not args.verbose:
                 final_dur = wav_duration_s(final_path)
                 emit_above(
-                    f"[文本完成] {os.path.basename(txt)} 时长={final_dur:.2f}s "
-                    f"用时={time.time()-text_start_wall:.1f}s 输出={os.path.basename(norm_path)}"
+                    f"[文本完成] {os.path.basename(txt)} 时长={format_duration(final_dur, 2)} "
+                    f"用时={format_duration(time.time()-text_start_wall, 1)} "
+                    f"输出={os.path.basename(norm_path)}"
                 )
     except KeyboardInterrupt:
         overall_rc = 130
