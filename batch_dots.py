@@ -6,7 +6,7 @@
 --------
 扫描文本目录中的所有 .txt（按文件名前缀编号排序），逐个执行：
   1) gen_dotts.py         生成该文本的分段 WAV
-  2) merge_dotts_lufs.py  拼接为 <4位编号-名称>-lufs.wav（轻量逐段增益）
+  2) merge_dotts_lufs.py  拼接为 <4位编号-名称>-lufs.wav（numpy 逐段 -22.8 LUFS 均衡）
   3) normalize_audio.py   两遍 loudnorm 调响度，输出 <编号-名称>-lufs_normalized.m4a
 
 默认路径（相对本脚本所在目录，可用命令行参数覆盖）：

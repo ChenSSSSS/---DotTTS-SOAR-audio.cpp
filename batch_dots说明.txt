@@ -5,7 +5,7 @@
 --------
 扫描 文本文件夹 下所有 .txt，按文件名数字编号排序；默认逐篇执行：
   1) gen_dotts.py         生成分段短音频和 plan.json
-  2) merge_dotts_lufs.py  拼接为 <编号-名称>-lufs.wav（轻量逐段增益）
+  2) merge_dotts_lufs.py  拼接为 <编号-名称>-lufs.wav（numpy 逐段 -22.8 LUFS 均衡）
   3) normalize_audio.py   两遍 loudnorm 调响度 -> <编号-名称>-lufs_normalized.m4a
 全部完成或失败后写批量日志。
 

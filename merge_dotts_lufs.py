@@ -1,15 +1,17 @@
 # -*- coding: utf-8 -*-
 """
-DotTTS 分段音频拼接脚本（轻量逐段增益版）
+DotTTS 分段音频拼接脚本（逐段 K加权 LUFS 统一版）
 ====================================================================
 文件名沿用 merge_dotts_lufs.py 以兼容 batch_dots.py 和已有流程。
 
 当前版本行为：
   - 已移除尖峰检测/清洗；
-  - 已移除 K加权 LUFS 统一和全局 true peak 限制；
-  - 拼接前对每段做轻量语音 RMS 增益对齐（默认开启，目标 -20 dBFS，
-    最大调整 ±12 dB，并做 -1 dBTP 峰值保护）；
-  - 整篇最终响度由 normalize_audio.py 用两遍 loudnorm 统一到目标响度。
+  - 拼接前对每段用 numpy 做 K加权 BS.1770 integrated LUFS 测量，
+    线性增益统一到 --loudness-target（默认 -22.8 LUFS），
+    并用 true peak（默认 -1.0 dBTP）限制该段增益；
+  - 不做压缩、EQ、降噪或局部限幅；
+  - 拼接输出 WAV 后，由 normalize_audio.py 用 ffmpeg loudnorm 做整篇
+    最终响度归一化（默认 -14 LUFS）；本脚本自身不需要 ffmpeg。
 
 注意：manifest 中的 meta 只作记录用途；合并参数只由命令行参数和默认值决定。
       原分段文件不删除、不修改。
@@ -27,23 +29,25 @@ DotTTS 分段音频拼接脚本（轻量逐段增益版）
   --fade-ms         每段首尾升余弦淡入/淡出毫秒（10.0）
   --trim-db         裁掉每段首尾低于该 dBFS 的静音（-55.0）
   --trim-margin-ms  裁切时语音边界外保留余量毫秒（20.0）
-  --segment-gain / --no-segment-gain  是否开启逐段语音 RMS 增益（默认开启）
-  --segment-rms-target  逐段语音 RMS 目标 dBFS（-20.0）
-  --segment-max-gain-db 逐段最大调整 dB（12.0，即 ±12 dB）
-  --segment-peak-ceiling 逐段峰值保护上限 dBTP（-1.0，4x 过采样）
-  --segment-gate-db 语音帧相对最大帧的能量门限 dB（30.0）
+  --loudness-target 逐段 K加权 integrated LUFS 目标（-22.8）
+  --peak-ceiling    逐段 true peak 上限 dBTP（-1.0，4x 局部 Lanczos 测量）
+  --speech-gate-lu  相对语音门限 LU（30.0）
+  --no-loudness     不统一逐段响度（仍裁剪/淡入淡出/拼接/加静音）
   --dry-run         只检查/测量/统计，不写输出文件
 
-拼接/处理规则：
-  1) 按 manifest 的 index 升序处理；
-  2) 每段裁首尾低于 --trim-db 的静音（保留 margin）；
-  3) 每段测量语音 RMS（20ms 帧、10ms 步长，相对门限过滤静音帧），
-     计算线性增益对齐到目标；超过最大范围则截断，若预测 true peak 超过
-     峰值保护则降低该段增益；静音段跳过增益；
-  4) 每段应用增益并做 --fade-ms 升余弦淡入淡出；
-  5) 按自然段规则插入段内/段间间隔；
+逐段响度算法：
+  1) K 加权：ITU-R BS.1770-4（48k high-shelf + RLB high-pass，频域等效）；
+  2) 400ms 块、75% 重叠，绝对门 -70 LUFS，相对语音门 30 LU，
+     再按 BS.1770 相对门 -10 LU；
+  3) integrated LUFS = -0.691 + 10*log10(通过门限块的平均功率)；
+  4) 每段只应用一个线性增益对齐到目标；
+     若增益后 true peak 超过 --peak-ceiling，则降低该段增益；
+  5) 每段再裁首尾静音、做淡入淡出，然后按自然段规则插入间隔；
   6) 最终输出首尾各加 --lead-silence-s / --tail-silence-s 静音；
-  7) 输出 48k 单声道 16-bit WAV，不改变原始分段文件。
+  7) 输出 48k 单声道 16-bit WAV。
+
+整篇最终响度（-14 LUFS / -1 dBTP）由 normalize_audio.py 负责；
+没有 ffmpeg 时自动跳过该步，本脚本输出的 WAV 仍具备逐段响度均衡。
 """
 
 import argparse
@@ -404,39 +408,9 @@ def db(v):
     return 20.0 * math.log10(max(float(v), 1e-12))
 
 
-def speech_rms_db(x, sr, gate_db=30.0, frame_ms=20.0, hop_ms=10.0):
-    """估算语音 RMS 电平（dBFS）：20ms 帧，相对最大帧功率门限过滤静音帧。"""
-    if x is None or len(x) == 0:
-        return None
-    x = np.asarray(x, dtype=np.float64)
-    fl = max(1, int(round(sr * frame_ms / 1000.0)))
-    hl = max(1, int(round(sr * hop_ms / 1000.0)))
-    if len(x) < fl:
-        ms = float(np.mean(x * x))
-        if ms <= 0.0:
-            return None
-        return 10.0 * math.log10(ms)
-    cs = np.concatenate(([0.0], np.cumsum(x * x)))
-    starts = np.arange(0, len(x) - fl + 1, hl)
-    if len(starts) == 0:
-        return None
-    energy = (cs[starts + fl] - cs[starts]) / float(fl)
-    peak_e = float(np.max(energy))
-    if peak_e <= 0.0:
-        return None
-    thr = peak_e * (10.0 ** (-gate_db / 10.0))
-    sel = energy[energy >= thr]
-    if len(sel) == 0:
-        return None
-    mean_ms = float(np.mean(sel))
-    if mean_ms <= 0.0:
-        return None
-    return 10.0 * math.log10(mean_ms)
-
-
 def main():
     ap = argparse.ArgumentParser(
-        description="DotTTS 分段音频合并（轻量逐段语音RMS增益版）。详细说明见脚本顶部注释。",
+        description="DotTTS 分段音频合并（逐段 K加权 LUFS 统一版）。详细说明见脚本顶部注释。",
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     ap.add_argument("--dir", required=True, help="分段 WAV 目录")
@@ -452,16 +426,13 @@ def main():
     ap.add_argument("--fade-ms", type=float, default=10.0, help="首尾淡入淡出毫秒，默认 10")
     ap.add_argument("--trim-db", type=float, default=-55.0, help="首尾静音裁剪阈值 dBFS，默认 -55")
     ap.add_argument("--trim-margin-ms", type=float, default=20.0, help="静音裁剪保留余量毫秒，默认 20")
-    ap.add_argument("--segment-gain", action=argparse.BooleanOptionalAction, default=True,
-                    help="逐段语音 RMS 轻量增益对齐（默认开启，可用 --no-segment-gain 关闭）")
-    ap.add_argument("--segment-rms-target", type=float, default=-20.0,
-                    help="逐段语音 RMS 目标 dBFS，默认 -20.0")
-    ap.add_argument("--segment-max-gain-db", type=float, default=12.0,
-                    help="逐段最大调整范围 dB，默认 12.0（即 ±12 dB）")
-    ap.add_argument("--segment-peak-ceiling", type=float, default=-1.0,
-                    help="逐段峰值保护上限 dBTP，默认 -1.0")
-    ap.add_argument("--segment-gate-db", type=float, default=30.0,
-                    help="语音帧相对最大帧的能量门限 dB，默认 30.0")
+    ap.add_argument("--loudness-target", type=float, default=-22.8,
+                    help="逐段 K加权 integrated LUFS 目标，默认 -22.8")
+    ap.add_argument("--peak-ceiling", type=float, default=-1.0,
+                    help="逐段 true peak 上限 dBTP，默认 -1.0")
+    ap.add_argument("--speech-gate-lu", type=float, default=30.0,
+                    help="相对语音门限 LU，默认 30.0")
+    ap.add_argument("--no-loudness", action="store_true", help="关闭逐段响度统一")
     ap.add_argument("--dry-run", action="store_true", help="只检查/测量/统计，不写输出文件")
     args = ap.parse_args()
 
@@ -478,10 +449,8 @@ def main():
         print(f"[manifest] 自动使用: {manifest_path}", flush=True)
     if args.intra_gap < 0 or args.inter_gap < 0 or args.fade_ms < 0 or args.lead_silence_s < 0 or args.tail_silence_s < 0:
         raise SystemExit("[error] 间隔/淡入淡出/首尾静音参数不能为负")
-    if args.segment_max_gain_db < 0:
-        raise SystemExit("[error] --segment-max-gain-db 不能为负")
-    if args.segment_gate_db < 0:
-        raise SystemExit("[error] --segment-gate-db 不能为负")
+    if args.speech_gate_lu < 0:
+        raise SystemExit("[error] --speech-gate-lu 不能为负")
 
     _meta, segs = load_manifest(manifest_path)  # meta 不参与合并参数，只读取 segments
     segs = normalize_segments(segs)
@@ -507,7 +476,7 @@ def main():
     out_dir = os.path.dirname(out_path)
     if out_dir:
         os.makedirs(out_dir, exist_ok=True)
-    ceiling_lin = 10.0 ** (args.segment_peak_ceiling / 20.0)
+    ceiling_lin = 10.0 ** (args.peak_ceiling / 20.0)
     zero_cache = {}
     gains = []
     capped_count = 0
@@ -539,29 +508,26 @@ def main():
             if sr != sr_out:
                 raise SystemExit(f"[error] 采样率不一致: 段 {idx:04d} 为 {sr}Hz，首段为 {sr_out}Hz")
             x = trim_edges(x, sr, args.trim_db, args.trim_margin_ms)
-            measured_db = None
+            lufs_before = None
             gain_db = 0.0
             capped = False
             tp_before = true_peak_linear(x, sr, 4) if len(x) else 0.0
-            if args.segment_gain and len(x):
-                measured_db = speech_rms_db(x, sr, args.segment_gate_db)
-                if measured_db is not None and math.isfinite(measured_db):
-                    gain_db = args.segment_rms_target - measured_db
-                    gain_db = max(-args.segment_max_gain_db,
-                                  min(args.segment_max_gain_db, gain_db))
-                    max_gain_peak = db(ceiling_lin / max(tp_before, 1e-12)) if tp_before > 0 else 999.0
-                    if gain_db > max_gain_peak:
-                        gain_db = max_gain_peak
-                        capped = True
-                    gain_db = max(-args.segment_max_gain_db, gain_db)
+            if not args.no_loudness and len(x) and tp_before > 0:
+                lufs_before = integrated_lufs(x, sr, args.speech_gate_lu)
+                if lufs_before is not None and math.isfinite(lufs_before) and lufs_before > -150.0:
+                    gain_db = args.loudness_target - lufs_before
+                    max_gain_db = db(ceiling_lin / max(tp_before, 1e-12))
+                    capped = gain_db > max_gain_db
+                    if capped:
+                        gain_db = max_gain_db
                 else:
-                    measured_db = None
+                    lufs_before = None
             gain = 10.0 ** (gain_db / 20.0)
             if len(x):
                 x = x * gain
                 x = fade_edges(x, sr, args.fade_ms)
             tp_out = tp_before * gain
-            if args.segment_gain and len(x):
+            if len(x):
                 max_true_peak_db = max(max_true_peak_db, db(tp_out))
             y = np.clip(x * 32767.0, -32768, 32767).astype(np.int16)
             if len(y):
@@ -583,7 +549,7 @@ def main():
             if wo is not None:
                 wo.writeframes(y.tobytes())
             total_samples += len(y)
-            gains.append((idx, measured_db, gain_db, capped, tp_out))
+            gains.append((idx, lufs_before, gain_db, capped, tp_out))
             if capped:
                 capped_count += 1
                 capped_ids.append(idx)
@@ -607,27 +573,26 @@ def main():
     print(f"[merge] 采样率={sr_out}Hz 单声道 总时长={dur_s:.2f}s ({dur_s/60:.2f}分)", flush=True)
     print(f"[merge] 间隔：段内={args.intra_gap}s ({intra_count}处)，段间={args.inter_gap}s ({inter_count}处)，首尾静音={args.lead_silence_s}s/{args.tail_silence_s}s", flush=True)
     print(f"[merge] 淡入淡出={args.fade_ms}ms，首尾静音裁剪阈值={args.trim_db}dBFS，余量={args.trim_margin_ms}ms", flush=True)
-    if args.segment_gain:
-        gs = [g[2] for g in gains]
+    if args.no_loudness:
+        print("[merge] 逐段响度：已关闭（--no-loudness）", flush=True)
+    else:
         active = [g for g in gains if g[1] is not None]
+        gs = [g[2] for g in active]
         if active:
             print(
-                f"[merge] 逐段增益：语音RMS目标={args.segment_rms_target} dBFS，"
-                f"门限={args.segment_gate_db} dB，最大调整=±{args.segment_max_gain_db} dB，"
-                f"峰值保护={args.segment_peak_ceiling} dBTP；"
-                f"参与段={len(active)}/{len(gains)}，增益范围={min(gs):+.2f}~{max(gs):+.2f} dB，"
-                f"峰值受限段数={capped_count}",
+                f"[merge] 逐段响度：K加权BS.1770 integrated LUFS 目标={args.loudness_target} LUFS，"
+                f"相对语音门={args.speech_gate_lu} LU；参与段={len(active)}/{len(gains)}，"
+                f"增益范围={min(gs):+.2f}~{max(gs):+.2f} dB，"
+                f"因true peak受限段数={capped_count}",
                 flush=True,
             )
         else:
-            print(f"[merge] 逐段增益：无有效语音段，全部保持原音量；峰值受限段数={capped_count}", flush=True)
+            print(f"[merge] 逐段响度：无有效语音段，全部保持原音量；因true peak受限段数={capped_count}", flush=True)
         print(
             f"[merge] 输出峰值参考：最大预测true peak={max_true_peak_db:.2f} dBTP，"
             f"sample peak={db(max_sample_peak):.2f} dBFS",
             flush=True,
         )
-    else:
-        print("[merge] 逐段增益：已关闭（--no-segment-gain）", flush=True)
     return 0
 
 

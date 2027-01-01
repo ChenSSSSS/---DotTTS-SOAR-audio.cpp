@@ -23,7 +23,7 @@ release中不包含模型文件,需单独下载.
   参考文件夹\                 # 参考音频与参考文本,已有文件只做为示例
   输出文件夹\                 # 最终音频与 _work 中间文件
   gen_dotts.py                # 分段生成脚本
-  merge_dotts_lufs.py         # 拼接脚本（轻量逐段增益，不再统一整篇响度）
+  merge_dotts_lufs.py         # 拼接脚本（numpy 逐段 K加权 LUFS 均衡，不做尖峰清洗）
   normalize_audio.py          # 整篇 loudnorm 响度归一化脚本
   make_video.py               # 静态图 + 已归一化音频合成 MP4 脚本
   batch_dots.py               # 批量自动生成+拼接脚本
@@ -42,7 +42,7 @@ release中不包含模型文件,需单独下载.
 - `audio.cpp工具` 已包含程序所需 VC++ 运行库和 ggml DLL，无需再安装 VC 运行库；
 - ~~audio.cpp要用我的,原仓库的会爆显存.~~
 - Python 3；
-- `numpy`（拼接脚本的轻量逐段增益/裁剪需要，可执行 `pip install numpy`）；
+- `numpy`（拼接脚本的逐段 K加权 LUFS/峰值测量/裁剪需要，可执行 `pip install numpy`）；
 - 模型文件（需自行下载放到 `models\DotTTS-SOAR-GGUF\dots-tts-soar-q8_0.gguf`，或运行时用 `--model` 指定）；
 - `ffmpeg`：默认批量流程（含调响度）以及 `--video-only` 时需要；只单独运行 gen/merge 生成拼接 WAV 不要求 ffmpeg；
 - `ffprobe`：`make_video.py` / `--video-only` 获取音频时长时需要（随 ffmpeg 一起安装）。
@@ -136,11 +136,13 @@ python batch_dots.py --force
 - 默认段内间隔 0.36s、段间间隔 1.0s；
 - 最终音频开头和结尾各加 2.0s 静音；
 - 淡入淡出 10ms，首尾裁剪 -55dB 静音；
-- 拼接前逐段语音 RMS 轻量增益：默认目标 -20 dBFS，最大 ±12 dB，峰值保护 -1 dBTP；
-- 已暂时移除尖峰清洗、整篇 LUFS 统一和全局 true peak 限制；
-- 只做拼接/裁剪/淡入淡出/间隔/首尾静音，整篇最终响度交给 `normalize_audio.py`；
-- 输出文件名仍为 `*-lufs.wav` 以兼容现有流程（不代表合并阶段已做 LUFS 统一）；
-- 需要 Python + numpy，不需要 ffmpeg。
+- 拼接前逐段 K加权 BS.1770 integrated LUFS 统一：默认目标 `-22.8 LUFS`；
+- true peak 上限 `-1.0 dBTP`（4x 局部插值测量，超限则降低该段增益）；
+- 逐段只应用线性增益，不做压缩/EQ/降噪/局部限幅；
+- 已暂时移除尖峰清洗；不做整篇 LUFS 统一；
+- 拼接输出 WAV 后，由 `normalize_audio.py` 用 ffmpeg loudnorm 做整篇最终 `-14 LUFS` 归一化；
+- 输出文件名仍为 `*-lufs.wav`；
+- 需要 Python + numpy，不需要 ffmpeg；没有 ffmpeg 时 `batch_dots.py` 会自动跳过归一化但保留此逐段均衡拼接结果。
 
 ### normalize_audio.py
 
@@ -166,7 +168,7 @@ python make_video.py --image 迷雾与山-720P.png --audio 输入_normalized.m4a
 推荐完整流程：
 
 ```text
-gen → merge（WAV，轻量逐段增益）
+gen → merge（WAV，numpy 逐段统一到 -22.8 LUFS）
     → normalize_audio.py（整篇 -14 LUFS，输出 m4a）
     → make_video.py（静态图 + m4a → mp4）
 ```
