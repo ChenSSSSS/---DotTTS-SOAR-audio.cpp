@@ -4,42 +4,51 @@ DotTTS 拼接脚本 merge_dotts_lufs.py 使用说明
 用途
 ----
 读取分段 WAV 和 plan.json/manifest，按自然段规则拼接成整篇 WAV；
-统一 K 加权 BS.1770 integrated LUFS 到约 -22.8 LUFS，true peak 上限 -1 dBTP；
-默认开启 24dB 阈值局部尖峰清洗；每段首尾裁剪 -55dB 静音并做 10ms 淡入淡出。
-不会修改原始分段 WAV。
+原分段文件不修改。文件名沿用 -lufs.wav 仅为兼容批处理和已有命名，
+当前版本在拼接阶段不再统一整篇 LUFS，也不再做尖峰清洗。
+
+默认处理
+--------
+段内间隔 0.36s，段间间隔 1.0s
+最终音频开头/结尾各加 2.0s 静音（--lead-silence-s / --tail-silence-s）
+淡入淡出 10ms
+静音裁剪 -55 dBFS，保留余量 20ms
+逐段语音 RMS 轻量增益（默认开启）：
+  目标 -20.0 dBFS，最大调整 ±12 dB，峰值保护 -1.0 dBTP
+  20ms 帧 / 10ms 步长，相对门限 30 dB 过滤静音帧
+  静音段跳过增益；不做压缩/EQ/限幅/降噪
+
+已暂时移除
+----------
+- 尖峰检测/清洗
+- K加权 LUFS 整篇统一
+- 全局 true peak 限制
+- 拼接后 ffmpeg ebur128 复测
 
 必须参数
 --------
 --dir     分段 WAV 所在目录（需包含 plan.json / *_segments.json）
 --out     输出的最终 WAV 路径
 
-默认拼接参数
-------------
-段内间隔 0.36s，段间间隔 1.0s
-最终音频开头/结尾各加 2.0s 静音（--lead-silence-s / --tail-silence-s）
-淡入淡出 10ms
-静音裁剪 -55 dBFS，保留余量 20ms
-响度目标 -22.8 LUFS
-true peak 上限 -1.0 dBTP（4x 过采样测量）
-尖峰清洗开启；阈值 24.0 dB，最大宽度 1.0ms，窗口 25ms，衰减窗口 3ms
-
 常用选项
 --------
---manifest             手动指定 JSON 清单（默认自动找 plan.json）
---no-clean-spikes      关闭尖峰清洗
---no-loudness          不统一响度
---loudness-target      修改目标 LUFS
---peak-ceiling         修改峰值上限 dBTP
---dry-run              只测量/报告，不写输出文件
+--manifest               手动指定 JSON 清单（默认自动找 plan.json）
+--no-segment-gain        关闭逐段轻量增益
+--segment-rms-target     修改逐段语音 RMS 目标 dBFS（默认 -20）
+--segment-max-gain-db    修改最大调整 dB（默认 12，即 ±12 dB）
+--segment-peak-ceiling   修改逐段峰值保护 dBTP（默认 -1.0）
+--segment-gate-db        修改语音帧相对门限 dB（默认 30）
+--dry-run                只测量/报告，不写输出文件
 
 依赖
 ----
 Python 3 + numpy。
-不需要 ffmpeg；如果系统 PATH 中有 ffmpeg，会额外用 ebur128 复测并打印对照结果。
-包内不带 ffmpeg，缺少 ffmpeg 不影响正常拼接和响度处理。
+不需要 ffmpeg。
 
 示例
 ----
 python merge_dotts_lufs.py ^
   --dir "..\输出文件夹\_work\09-迷雾之子-卷一-第1章-第08节\segments" ^
-  --out "..\输出文件夹\迷雾之子-卷一-第1章-第08节-lufs.wav"
+  --out "..\输出文件夹\0009-迷雾之子-卷一-第1章-第08节-lufs.wav"
+
+后续整篇统一响度请使用 normalize_audio.py。

@@ -1,0 +1,43 @@
+normalize_audio.py 使用说明
+===========================
+
+用途
+----
+对整篇音频做两遍 FFmpeg loudnorm，把响度统一到目标范围，输出 AAC m4a。
+不做视频合成；不修改输入文件。
+
+默认目标
+--------
+综合响度 I=-14 LUFS
+真峰值   TP=-1 dBTP
+动态范围 LRA=11 LU
+采样率   48000 Hz
+音频编码 AAC 128k
+
+参数
+----
+--audio             输入音频（WAV 等），必填
+--output            输出 m4a 路径；默认 <输入文件名>_normalized.m4a
+--norm-audio        同 --output（兼容旧 make_video 参数名）
+--target-i          目标 LUFS，默认 -14
+--target-tp         目标 dBTP，默认 -1
+--target-lra        目标 LRA，默认 11
+--sample-rate       输出采样率，默认 48000
+--bitrate           AAC 码率，默认 128k
+
+流程
+----
+1) 第一遍 loudnorm 分析，解析 input_i / input_tp / input_lra / input_thresh
+2) 第二遍用 measured_* + linear=true 做线性归一化，重采样 48k 并编码 AAC
+   若显示 normalization_type 不是 linear，会提示可能回退到动态压缩模式
+
+依赖
+----
+需要 PATH 中有 ffmpeg。
+
+示例
+----
+python normalize_audio.py --audio "..\输出文件夹\0002-迷雾之子-卷一-第1章-第01节-lufs.wav"
+python normalize_audio.py --audio 输入.wav --output 输出_normalized.m4a --target-i -14 --target-tp -1 --target-lra 11
+
+后续合成视频请使用 make_video.py。

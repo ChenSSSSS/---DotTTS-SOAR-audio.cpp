@@ -1,151 +1,68 @@
 # -*- coding: utf-8 -*-
 """
-自动批量生成并拼接 DotTTS 有声书音频
+自动批量生成、拼接、调响度 DotTTS 有声书音频
 ====================================================================
-用途
-----
-扫描文本目录中的所有 .txt 文本，根据输出目录中已有的最终音频判断哪些文本
-还没有生成，按文本文件名前面的编号顺序逐个执行：
-  1) gen_dotts.py        生成该文本的分段 WAV（默认常驻 server 模式）
-  2) merge_dotts_lufs.py 将分段 WAV 拼接为最终 -lufs.wav（响度统一到约 -22.8 LUFS）
-适合无人值守地补齐整本书中尚未生成的章节。
-
-默认路径（均相对于本脚本所在目录）
+默认流程
 --------
-文本目录：文本文件夹
-输出目录：输出文件夹
-参考音频：参考文件夹\小驴鹅声音-1_四句清洗_只清洗不降噪_44k_间隔0.36s.wav
-参考文本：参考文件夹\小驴鹅声音-1_四句清洗_文本.txt
-以上路径均可通过命令行参数覆盖。
+扫描文本目录中的所有 .txt（按文件名前缀编号排序），逐个执行：
+  1) gen_dotts.py         生成该文本的分段 WAV
+  2) merge_dotts_lufs.py  拼接为 <4位编号-名称>-lufs.wav（轻量逐段增益）
+  3) normalize_audio.py   两遍 loudnorm 调响度，输出 <编号-名称>-lufs_normalized.m4a
 
-文本与最终音频的对应规则
-------------------------
-文本目录中的文件按文件名开头的数字编号排序，例如：
-  01-迷雾之子-卷一-楔子.txt
-  02-迷雾之子-卷一-第1章-第01节.txt
-  09-迷雾之子-卷一-第1章-第08节.txt
-  40-迷雾之子-卷一-尾声.txt
-最终音频名称 = 4 位补零编号 + "-" + 去掉前缀编号后的名称 + "-lufs.wav"：
-  01-迷雾之子-卷一-楔子.txt
-    -> <输出目录>/0001-迷雾之子-卷一-楔子-lufs.wav
-  09-迷雾之子-卷一-第1章-第08节.txt
-    -> <输出目录>/0009-迷雾之子-卷一-第1章-第08节-lufs.wav
-检测最终音频时，以下任一文件存在且 WAV 头有效，就视为该文本已生成并跳过：
-  <输出目录>/<4位编号-名称>-lufs.wav
-  <输出目录>/<4位编号-名称>.wav
-  <输出目录>/<旧无编号名称>-lufs.wav   （兼容旧命名）
-  <输出目录>/<旧无编号名称>.wav
-注意：脚本只检查“输出目录”根目录下的最终音频；其他旧目录（例如
-dots-tts\楔子\楔子_完整.wav、dots-tts\第1章\第xx节）不会被自动识别。
-如需跳过某个文本，请把对应最终音频按上述命名放到输出目录根目录。
+默认路径（相对本脚本所在目录，可用命令行参数覆盖）：
+  文本目录：文本文件夹
+  输出目录：输出文件夹
+  参考音频：参考文件夹\小驴鹅声音-1_四句清洗_只清洗不降噪_44k_间隔0.36s.wav
+  参考文本：参考文件夹\小驴鹅声音-1_四句清洗_文本.txt
 
-处理流程
---------
-对每个待处理文本：
-  1. 在输出目录下创建独立的工作目录：
-       <输出目录>/_work/<文本文件名去扩展名>/
-         segments/   短音频 WAV、plan.json、gen_dotts 运行汇总等
-         logs/       server 日志、失败日志等
-  2. 调用 gen_dotts.py：
-       --text          该文本文件
-       --out-dir       .../segments
-       --log-dir       .../logs
-       --ref-wav       参考音频
-       --ref-txt       参考文本
-       --max-tokens    默认 256（作为自动 max_tokens 的上限）
-       --reference-cache-slots 默认 1
-       --transport     server（默认）或 cli
-       --progress      single（默认）
-     每一段成功生成后会立即更新 segments/plan.json 中的 seed/max_tokens 记录；
-     中途中断后再次运行同一命令，会利用已有有效分段继续，不会丢弃已完成分段。
-  3. 调用 merge_dotts_lufs.py：
-       --dir  .../segments
-       --out  <输出目录>/<4位编号-名称>-lufs.wav
-     拼接所需的 manifest/plan 会自动从 segments 目录读取。
-  4. 拼接完成后再次验证最终 WAV 是否有效；有效则记录成功并继续下一个文本。
-  5. 每次批量运行会在 <输出目录>/_work/logs/ 下写一份 batch_YYYYMMDD_HHMMSS.log
-     汇总日志，包含跳过/待处理数量、每个文本的耗时、失败原因和总退出码。
+完成判断与断点复用
+------------------
+- 输出目录根目录已有有效 <编号-名称>-lufs_normalized.m4a（或兼容旧命名）：
+  整篇跳过；
+- 只有有效 WAV（<编号-名称>-lufs.wav 等）但没有归一化 m4a：
+  跳过生成和拼接，只补跑 normalize_audio.py；
+- 两者都没有：完整执行 生成→拼接→调响度；
+- --force 忽略已有归一化音频/最终 WAV/视频，重新执行对应阶段；
+- --dry-run 只列出每篇将执行的阶段，不创建目录/不写文件。
 
-中间文件目录结构示例
---------------------
-合并/
-  0009-迷雾之子-卷一-第1章-第08节-lufs.wav   最终拼接音频
-  _work/
-    09-迷雾之子-卷一-第1章-第08节/
-      segments/
-        0001-09-迷雾之子-卷一-第1章-第08节-01.wav
-        ...
-        plan.json
-        run_YYYYMMDD_HHMMSS.log
-      logs/
-        server_YYYYMMDD_HHMMSS.log
-        server_YYYYMMDD_HHMMSS.stdout.log
-        server_config.json
-        chunkNNNN.fail.log（仅失败时）
-    logs/
-      batch_YYYYMMDD_HHMMSS.log
+--video-only 模式
+------------------
+只批量调用 make_video.py，把已有的 *_lufs_normalized.m4a 与静态图片合成
+<输出目录>/<编号-名称>.mp4；不调用 gen_dotts.py / merge_dotts_lufs.py /
+normalize_audio.py。
+- 找不到对应归一化 m4a 的文本跳过并统计数量；
+- 已有同名 MP4 默认跳过，--force 覆盖；
+- 图片默认 打包\迷雾与山-720P.png，可用 --image 覆盖；
+- 需要 PATH 中有 ffmpeg 和 ffprobe；
 
-失败与中断处理
+最终音频命名
+------------
+文本编号补足 4 位：
+  01-迷雾之子-卷一-楔子.txt -> 0001-迷雾之子-卷一-楔子-lufs.wav / ..._normalized.m4a
+  09-迷雾之子-卷一-第1章-第08节.txt -> 0009-...-lufs.wav / ..._normalized.m4a
+WAV 命名兼容旧无编号 <名称>-lufs.wav / <名称>.wav。
+
+日志与中间目录
 --------------
-- gen_dotts.py 或 merge_dotts_lufs.py 返回非 0、或最终 WAV 校验失败时，
-  脚本记录 [FAIL]；默认立刻停止后续文本并返回非 0。
-- 加 --continue-on-error 后，某个文本失败会继续处理后续文本，最终仍返回非 0。
-- 按 Ctrl+C 中断时记录 [interrupted]，返回退出码 130；再次运行可继续补齐。
-- --force 只忽略“输出目录已有最终音频”的跳过判断；segments 中已有的有效短音频
-  仍会被 gen_dotts.py 复用；拼接会覆盖对应最终音频。
-- --dry-run 只列出跳过与待处理文本，不创建目录、不调用模型、不改动任何文件。
-- --limit N 只处理待处理列表中的前 N 个文本，方便先试跑少量章节。
+<输出目录>/_work/<文本名>/segments/   分段 WAV、plan.json、运行汇总
+<输出目录>/_work/<文本名>/logs/       gen.log / merge.log / normalize.log / video.log 等
+<输出目录>/_work/logs/batch_*.log     默认流程批量总日志
+<输出目录>/_work/logs/batch_video_*.log  --video-only 批量总日志
+
+终端显示（默认精简）
+--------------------
+每篇开始显示文本头、plan 和 server 启动信息；生成时底部单行刷新当前段/总段数/
+当前段耗时/当前文本耗时；完成段向上显示编号/时长/用时；拼接与归一化显示单行
+阶段进度；完成后显示文本名、最终时长、总用时和输出 m4a。完整子脚本输出保存在
+各文本 logs\gen.log、merge.log、normalize.log（视频模式 video.log），--verbose
+可在终端展开。
 
 参数默认值
 ----------
-  --text-dir            文本文件夹
-  --output-dir          输出文件夹
-  --ref-wav             参考文件夹\小驴鹅声音-1_四句清洗_只清洗不降噪_44k_间隔0.36s.wav
-  --ref-txt             参考文件夹\小驴鹅声音-1_四句清洗_文本.txt
-  --max-tokens          256
-  --reference-cache-slots 1
-  --transport           server
-  --progress            single
-  --limit               0（0 表示不限制，处理全部缺失文本）
-  --force               false
-  --continue-on-error   false
-  --dry-run             false
-
-运行依赖
---------
-- Python 3（脚本本身仅使用标准库）
-- 同目录下的 gen_dotts.py 和 merge_dotts_lufs.py
-- 便携版目录中的 audiocpp_server.exe / audiocpp_cli.exe（由 gen_dotts.py 调用）
-- dot-tts 模型文件与参考音频/文本（默认路径需存在）
-- merge_dotts_lufs.py 复测响度时可能需要 ffmpeg（PATH 中可用）
-
-使用示例
---------
-  # 先查看当前会跳过哪些、还要处理哪些
-  python batch_dots.py --dry-run
-
-  # 只试跑第一个缺失文本
-  python batch_dots.py --limit 1
-
-  # 按默认目录处理全部缺失文本
-  python batch_dots.py
-
-  # 某个文本失败后仍继续处理其余文本
-  python batch_dots.py --continue-on-error
-
-  # 忽略已有最终音频，重新生成/重新拼接
-  python batch_dots.py --force
-
-  # 通过批处理入口运行（默认参数）
-  批量总脚本.bat
-  批量总脚本.bat --dry-run
-  批量总脚本.bat --limit 1
-
-退出码
-------
-  0    全部处理成功，或没有待处理文本
-  1    至少一个文本生成/拼接/校验失败
-  130  用户按 Ctrl+C 中断
+  --text-dir 文本文件夹；--output-dir 输出文件夹
+  --max-tokens 256；--reference-cache-slots 1；--transport server；--progress single
+  --limit 0（不限制）；--force false；--continue-on-error false；--dry-run false
+  --video-only false；--image 打包\迷雾与山-720P.png
 """
 
 import argparse
@@ -167,6 +84,7 @@ DEFAULT_TEXT_DIR = os.path.join(SCRIPTS_DIR, "文本文件夹")
 DEFAULT_OUTPUT_DIR = os.path.join(SCRIPTS_DIR, "输出文件夹")
 DEFAULT_REF_WAV = os.path.join(SCRIPTS_DIR, "参考文件夹", "小驴鹅声音-1_四句清洗_只清洗不降噪_44k_间隔0.36s.wav")
 DEFAULT_REF_TXT = os.path.join(SCRIPTS_DIR, "参考文件夹", "小驴鹅声音-1_四句清洗_文本.txt")
+DEFAULT_IMAGE = os.path.join(SCRIPTS_DIR, "迷雾与山-720P.png")
 
 
 def valid_wav(path):
@@ -254,6 +172,40 @@ def find_existing_final(output_dir, numbered_name, legacy_name):
         if valid_wav(path):
             return path
     return None
+
+
+def valid_media_file(path, min_size=1024):
+    return os.path.isfile(path) and os.path.getsize(path) >= min_size
+
+
+def normalized_for_final(final_path):
+    return os.path.splitext(final_path)[0] + "_normalized.m4a"
+
+
+def normalized_candidates(output_dir, numbered_name, legacy_name):
+    names = [
+        f"{numbered_name}-lufs_normalized.m4a",
+        f"{numbered_name}_normalized.m4a",
+        f"{legacy_name}-lufs_normalized.m4a",
+        f"{legacy_name}_normalized.m4a",
+    ]
+    out = []
+    for name in names:
+        p = os.path.join(output_dir, name)
+        if p not in out:
+            out.append(p)
+    return out
+
+
+def find_existing_normalized(output_dir, numbered_name, legacy_name):
+    for path in normalized_candidates(output_dir, numbered_name, legacy_name):
+        if valid_media_file(path):
+            return path
+    return None
+
+
+def video_output_path(output_dir, numbered_name):
+    return os.path.join(output_dir, f"{numbered_name}.mp4")
 
 
 def list_texts(text_dir):
@@ -353,9 +305,154 @@ def run_cmd_streaming(cmd, cwd, log_path, on_line, on_tick):
         return p.wait()
 
 
+def run_video_only(args, texts, output_dir):
+    """--video-only：只批量调用 make_video.py，不生成/拼接/归一化。"""
+    video_script = os.path.join(SCRIPTS_DIR, "make_video.py")
+    if not os.path.isfile(video_script):
+        raise SystemExit(f"[error] 找不到视频合成脚本: {video_script}")
+    image_path = args.image if os.path.isabs(args.image) else os.path.join(SCRIPTS_DIR, args.image)
+    if not args.dry_run:
+        missing_tools = [tool for tool in ("ffmpeg", "ffprobe") if shutil.which(tool) is None]
+        if missing_tools:
+            print(f"[warn] 找不到 {'/'.join(missing_tools)}，跳过视频合成。", flush=True)
+            return 0
+        if not os.path.isfile(image_path):
+            raise SystemExit(f"[error] 图片不存在: {image_path}")
+
+    pending = []
+    skipped = []
+    missing_audio = []
+    for pos, txt in enumerate(texts, 1):
+        numbered, display = output_names_for_text(txt, pos)
+        norm = find_existing_normalized(output_dir, numbered, display)
+        if not norm:
+            missing_audio.append((txt, numbered, display))
+            continue
+        out_video = video_output_path(output_dir, numbered)
+        if not args.force and valid_media_file(out_video):
+            skipped.append((txt, numbered, display, norm, out_video))
+        else:
+            pending.append((txt, numbered, display, norm, out_video))
+    if args.limit and args.limit > 0:
+        pending = pending[:args.limit]
+
+    print(
+        f"[video-only] 文本: {len(texts)} 篇 | 跳过已有视频: {len(skipped)} | "
+        f"缺归一化音频: {len(missing_audio)} | 待合成: {len(pending)} | 输出: {output_dir}",
+        flush=True,
+    )
+    if args.verbose or args.dry_run:
+        for txt, numbered, display, norm, out_video in skipped:
+            print(f"  [skip] {os.path.basename(txt)} -> {os.path.basename(out_video)}", flush=True)
+        for txt, numbered, display in missing_audio[:20]:
+            print(f"  [no-audio] {os.path.basename(txt)}", flush=True)
+        if len(missing_audio) > 20:
+            print(f"  [no-audio] ... 另有 {len(missing_audio) - 20} 篇", flush=True)
+        for i, (txt, numbered, display, norm, out_video) in enumerate(pending, 1):
+            print(f"  [{i}/{len(pending)}] {os.path.basename(txt)} -> {os.path.basename(out_video)}", flush=True)
+    if args.dry_run:
+        print("[dry-run] 未执行视频合成。", flush=True)
+        return 0
+    if not pending:
+        print("[complete] 没有需要合成视频的文本。", flush=True)
+        return 0
+
+    os.makedirs(output_dir, exist_ok=True)
+    work_root = os.path.join(output_dir, "_work")
+    batch_log_dir = os.path.join(work_root, "logs")
+    os.makedirs(batch_log_dir, exist_ok=True)
+    stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+    batch_log_path = os.path.join(batch_log_dir, f"batch_video_{stamp}.log")
+    summary = []
+    overall_rc = 0
+    ok_count = 0
+    t_all = time.time()
+
+    def log_line(msg):
+        summary.append(msg)
+        if args.verbose:
+            print(msg, flush=True)
+
+    log_line(f"开始时间: {datetime.datetime.now():%Y-%m-%d %H:%M:%S}")
+    log_line(f"模式: video-only")
+    log_line(f"文本目录: {os.path.abspath(args.text_dir)}")
+    log_line(f"输出目录: {output_dir}")
+    log_line(f"图片: {image_path}")
+    log_line(f"待合成: {len(pending)}，跳过: {len(skipped)}，缺归一化音频: {len(missing_audio)}")
+
+    try:
+        for i, (txt, numbered, display, norm, out_video) in enumerate(pending, 1):
+            stem = os.path.splitext(os.path.basename(txt))[0]
+            log_dir = os.path.join(work_root, stem, "logs")
+            os.makedirs(log_dir, exist_ok=True)
+            video_log = os.path.join(log_dir, "video.log")
+            log_line("")
+            log_line(f"===== [video {i}/{len(pending)}] {os.path.basename(txt)} =====")
+            log_line(f"输入音频: {norm}")
+            log_line(f"输出视频: {out_video}")
+            log_line(f"日志: {video_log}")
+            if not args.verbose:
+                print(f"[视频 {i}/{len(pending)}] {os.path.basename(txt)}", flush=True)
+            video_cmd = [
+                sys.executable, video_script,
+                "--image", image_path,
+                "--audio", norm,
+                "--output", out_video,
+            ]
+            t0 = time.time()
+            if args.verbose:
+                rc = run_cmd(video_cmd, SCRIPTS_DIR)
+            else:
+                rc = run_cmd_logged(video_cmd, SCRIPTS_DIR, video_log,
+                                    f"[{i}/{len(pending)}] {os.path.basename(txt)} 视频合成中")
+            if rc != 0:
+                overall_rc = 1
+                msg = f"[FAIL] 视频合成失败: {os.path.basename(txt)} rc={rc} 耗时={time.time()-t0:.1f}s log={video_log}"
+                log_line(msg)
+                if not args.verbose:
+                    print(msg, flush=True)
+                if not args.continue_on_error:
+                    break
+                continue
+            if not valid_media_file(out_video):
+                overall_rc = 1
+                msg = f"[FAIL] 视频合成完成但输出无效: {out_video}"
+                log_line(msg)
+                if not args.verbose:
+                    print(msg, flush=True)
+                if not args.continue_on_error:
+                    break
+                continue
+            ok_count += 1
+            msg = f"[OK] {os.path.basename(txt)} -> {os.path.basename(out_video)} 视频用时={time.time()-t0:.1f}s"
+            log_line(msg)
+            if not args.verbose:
+                print(f"[视频完成] {os.path.basename(txt)} 用时={time.time()-t0:.1f}s 输出={os.path.basename(out_video)}", flush=True)
+    except KeyboardInterrupt:
+        overall_rc = 130
+        log_line("[interrupted] 用户中断")
+        if not args.verbose:
+            print("[interrupted] 用户中断", flush=True)
+
+    total_s = time.time() - t_all
+    log_line("")
+    log_line(f"结束时间: {datetime.datetime.now():%Y-%m-%d %H:%M:%S}")
+    log_line(f"总耗时: {total_s:.0f}s，退出码: {overall_rc}")
+    if not args.verbose:
+        print(f"[done] 完成 {ok_count}/{len(pending)}，失败 {len(pending)-ok_count}，耗时 {total_s:.0f}s", flush=True)
+    try:
+        with open(batch_log_path, "w", encoding="utf-8") as f:
+            f.write("\n".join(summary) + "\n")
+        print(f"[batch-log] {batch_log_path}", flush=True)
+    except Exception as e:
+        print(f"[warn] 无法写入批量日志: {e}", flush=True)
+    return overall_rc
+
+
 def main():
+
     ap = argparse.ArgumentParser(
-        description="从文本目录挑出输出目录中还没有最终音频的文本，逐个生成并拼接。",
+        description="批量生成有声书音频：默认逐篇 生成→拼接→调响度；--video-only 只批量合成视频。",
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     ap.add_argument("--text-dir", default=DEFAULT_TEXT_DIR, help="文本目录")
@@ -368,7 +465,11 @@ def main():
     ap.add_argument("--progress", choices=["auto", "single", "lines"], default="single",
                     help="传给 gen_dotts.py 的进度显示方式，默认 single")
     ap.add_argument("--limit", type=int, default=0, help="最多处理前 N 个缺失文本；0 表示全部")
-    ap.add_argument("--force", action="store_true", help="忽略已有最终音频，重新拼接/生成")
+    ap.add_argument("--video-only", action="store_true",
+                    help="只批量调用 make_video.py 合成视频，不生成/拼接/归一化")
+    ap.add_argument("--image", default=DEFAULT_IMAGE,
+                    help="--video-only 使用的静态图片，默认 迷雾与山-720P.png")
+    ap.add_argument("--force", action="store_true", help="忽略已有最终音频/视频，重新运行对应阶段")
     ap.add_argument("--continue-on-error", action="store_true", help="某个文本失败后继续处理后续文本")
     ap.add_argument("--dry-run", action="store_true", help="只列出待处理文本，不生成不修改")
     ap.add_argument("--verbose", action="store_true", help="显示脚本命令和子脚本完整终端输出")
@@ -378,39 +479,71 @@ def main():
     output_dir = os.path.abspath(args.output_dir)
     if not os.path.isdir(text_dir):
         raise SystemExit(f"[error] 文本目录不存在: {text_dir}")
+    texts = list_texts(text_dir)
+    if args.video_only:
+        return run_video_only(args, texts, output_dir)
     if not os.path.isfile(args.ref_wav):
         raise SystemExit(f"[error] 参考音频不存在: {args.ref_wav}")
     if not os.path.isfile(args.ref_txt):
         raise SystemExit(f"[error] 参考文本不存在: {args.ref_txt}")
     gen_script = os.path.join(SCRIPTS_DIR, "gen_dotts.py")
     merge_script = os.path.join(SCRIPTS_DIR, "merge_dotts_lufs.py")
+    normalize_script = os.path.join(SCRIPTS_DIR, "normalize_audio.py")
     if not os.path.isfile(gen_script):
         raise SystemExit(f"[error] 找不到生成脚本: {gen_script}")
     if not os.path.isfile(merge_script):
         raise SystemExit(f"[error] 找不到拼接脚本: {merge_script}")
+    if not os.path.isfile(normalize_script):
+        raise SystemExit(f"[error] 找不到归一化脚本: {normalize_script}")
 
-    texts = list_texts(text_dir)
+    ffmpeg_available = shutil.which("ffmpeg") is not None
+    if not ffmpeg_available:
+        print("[warn] 未找到 ffmpeg：仅生成并拼接 WAV，跳过归一化和视频合成。", flush=True)
     pending = []
     skipped = []
     for pos, txt in enumerate(texts, 1):
         numbered, display = output_names_for_text(txt, pos)
-        existing = None if args.force else find_existing_final(output_dir, numbered, display)
-        if existing:
-            skipped.append((txt, numbered, display, existing))
-        else:
-            pending.append((txt, numbered, display))
+        existing_norm = None if args.force else find_existing_normalized(output_dir, numbered, display)
+        if existing_norm:
+            skipped.append((txt, numbered, display, existing_norm, existing_norm))
+            continue
+        existing_final = None if args.force else find_existing_final(output_dir, numbered, display)
+        if not ffmpeg_available:
+            if existing_final:
+                skipped.append((txt, numbered, display, existing_final, existing_final))
+            else:
+                final_path = os.path.join(output_dir, f"{numbered}-lufs.wav")
+                norm_path = normalized_for_final(final_path)
+                pending.append((txt, numbered, display, final_path, norm_path, False))
+            continue
+        final_path = existing_final or os.path.join(output_dir, f"{numbered}-lufs.wav")
+        norm_path = normalized_for_final(final_path)
+        skip_gen_merge = existing_final is not None
+        pending.append((txt, numbered, display, final_path, norm_path, skip_gen_merge))
     if args.limit and args.limit > 0:
         pending = pending[:args.limit]
+    only_norm_count = sum(1 for item in pending if item[5])
 
-    print(f"文本: {len(texts)} 篇 | 跳过: {len(skipped)} | 待处理: {len(pending)} | 输出: {output_dir}", flush=True)
+    print(
+        f"文本: {len(texts)} 篇 | 跳过: {len(skipped)} | 仅归一化: {only_norm_count} | "
+        f"完整流程: {len(pending) - only_norm_count} | 待处理: {len(pending)} | "
+        f"ffmpeg: {'有' if ffmpeg_available else '无(跳过归一化)'} | 输出: {output_dir}",
+        flush=True,
+    )
     if args.verbose or args.dry_run:
-        for txt, numbered, display, existing in skipped:
-            print(f"  [skip] {os.path.basename(txt)} -> {os.path.basename(existing)}", flush=True)
-        for i, (txt, numbered, display) in enumerate(pending, 1):
-            print(f"  [{i}/{len(pending)}] {os.path.basename(txt)} -> {numbered}-lufs.wav", flush=True)
+        for txt, numbered, display, norm, existing in skipped:
+            print(f"  [skip] {os.path.basename(txt)} -> {os.path.basename(norm)}", flush=True)
+        for i, (txt, numbered, display, final_path, norm_path, skip_gen_merge) in enumerate(pending, 1):
+            if not ffmpeg_available:
+                action = "生成+拼接（无ffmpeg跳过归一化）"
+                target_name = os.path.basename(final_path)
+            else:
+                action = "仅归一化" if skip_gen_merge else "生成+拼接+归一化"
+                target_name = os.path.basename(norm_path)
+            print(f"  [{i}/{len(pending)}] {os.path.basename(txt)} -> {target_name} ({action})", flush=True)
 
     if args.dry_run:
-        print("[dry-run] 未执行生成或拼接。", flush=True)
+        print("[dry-run] 未执行生成、拼接或归一化。", flush=True)
         return 0
     if not pending:
         print("[complete] 没有需要处理的文本。", flush=True)
@@ -454,28 +587,33 @@ def main():
     log_line(f"开始时间: {datetime.datetime.now():%Y-%m-%d %H:%M:%S}")
     log_line(f"文本目录: {text_dir}")
     log_line(f"输出目录: {output_dir}")
-    log_line(f"待处理: {len(pending)}，跳过: {len(skipped)}，transport={args.transport} "
-             f"max_tokens={args.max_tokens} cache_slots={args.reference_cache_slots}")
+    log_line(f"待处理: {len(pending)}（仅归一化={only_norm_count}），跳过: {len(skipped)}，"
+             f"ffmpeg={'有' if ffmpeg_available else '无'}，"
+             f"transport={args.transport} max_tokens={args.max_tokens} "
+             f"cache_slots={args.reference_cache_slots}")
 
     try:
-        for i, (txt, numbered, display) in enumerate(pending, 1):
+        for i, (txt, numbered, display, final_path, norm_path, skip_gen_merge) in enumerate(pending, 1):
             stem = os.path.splitext(os.path.basename(txt))[0]
             work_case = os.path.join(work_root, stem)
             seg_dir = os.path.join(work_case, "segments")
             log_dir = os.path.join(work_case, "logs")
-            os.makedirs(seg_dir, exist_ok=True)
+            if not skip_gen_merge:
+                os.makedirs(seg_dir, exist_ok=True)
             os.makedirs(log_dir, exist_ok=True)
-            final_path = os.path.join(output_dir, f"{numbered}-lufs.wav")
 
             gen_log = os.path.join(log_dir, "gen.log")
             merge_log = os.path.join(log_dir, "merge.log")
+            norm_log = os.path.join(log_dir, "normalize.log")
             log_line("")
             log_line(f"===== [{i}/{len(pending)}] {os.path.basename(txt)} =====")
             log_line(f"分段目录: {seg_dir}")
             log_line(f"日志目录: {log_dir}")
-            log_line(f"最终音频: {final_path}")
+            log_line(f"最终 WAV: {final_path}")
+            log_line(f"归一化音频: {norm_path}")
             if not args.verbose:
-                emit_above(f"[文本 {i}/{len(pending)}] {os.path.basename(txt)}")
+                suffix = " [仅归一化]" if skip_gen_merge else ""
+                emit_above(f"[文本 {i}/{len(pending)}] {os.path.basename(txt)}{suffix}")
             text_start_wall = time.time()
             state = {
                 "text_idx": i, "total_texts": len(pending),
@@ -540,27 +678,120 @@ def main():
                     emit_above(t)
                     return
 
-            gen_progress = args.progress if args.verbose else "lines"
-            gen_cmd = [
-                sys.executable, gen_script,
-                "--text", txt,
-                "--out-dir", seg_dir,
-                "--log-dir", log_dir,
-                "--ref-wav", args.ref_wav,
-                "--ref-txt", args.ref_txt,
-                "--max-tokens", str(args.max_tokens),
-                "--reference-cache-slots", str(args.reference_cache_slots),
-                "--transport", args.transport,
-                "--progress", gen_progress,
-            ]
             t0 = time.time()
+            t1 = t0
+            if not skip_gen_merge:
+                gen_progress = args.progress if args.verbose else "lines"
+                gen_cmd = [
+                    sys.executable, gen_script,
+                    "--text", txt,
+                    "--out-dir", seg_dir,
+                    "--log-dir", log_dir,
+                    "--ref-wav", args.ref_wav,
+                    "--ref-txt", args.ref_txt,
+                    "--max-tokens", str(args.max_tokens),
+                    "--reference-cache-slots", str(args.reference_cache_slots),
+                    "--transport", args.transport,
+                    "--progress", gen_progress,
+                ]
+                if args.verbose:
+                    rc = run_cmd(gen_cmd, SCRIPTS_DIR)
+                else:
+                    rc = run_cmd_streaming(gen_cmd, SCRIPTS_DIR, gen_log, handle_gen_line, redraw_bottom)
+                if rc != 0:
+                    overall_rc = 1
+                    msg = f"[FAIL] 生成失败: {os.path.basename(txt)} rc={rc} 耗时={time.time()-t0:.1f}s log={gen_log}"
+                    log_line(msg)
+                    if not args.verbose:
+                        emit_above(msg)
+                    if not args.continue_on_error:
+                        break
+                    continue
+
+                merge_cmd = [
+                    sys.executable, merge_script,
+                    "--dir", seg_dir,
+                    "--out", final_path,
+                ]
+                if not args.verbose:
+                    clear_bottom()
+                t1 = time.time()
+                if args.verbose:
+                    rc = run_cmd(merge_cmd, SCRIPTS_DIR)
+                else:
+                    rc = run_cmd_logged(merge_cmd, SCRIPTS_DIR, merge_log,
+                                        f"[{i}/{len(pending)}] {os.path.basename(txt)} 拼接中")
+                if not args.verbose:
+                    clear_bottom()
+                if rc != 0:
+                    overall_rc = 1
+                    msg = f"[FAIL] 拼接失败: {os.path.basename(txt)} rc={rc} 耗时={time.time()-t1:.1f}s log={merge_log}"
+                    log_line(msg)
+                    if not args.verbose:
+                        emit_above(msg)
+                    if not args.continue_on_error:
+                        break
+                    continue
+                if not valid_wav(final_path):
+                    overall_rc = 1
+                    msg = f"[FAIL] 拼接完成但最终音频无效: {final_path}"
+                    log_line(msg)
+                    if not args.verbose:
+                        emit_above(msg)
+                    if not args.continue_on_error:
+                        break
+                    continue
+
+            if not ffmpeg_available:
+                ok_count += 1
+                if skip_gen_merge:
+                    msg = (
+                        f"[OK] {os.path.basename(txt)} -> {os.path.basename(final_path)} "
+                        f"复用WAV，跳过归一化(无ffmpeg)"
+                    )
+                else:
+                    msg = (
+                        f"[OK] {os.path.basename(txt)} -> {os.path.basename(final_path)} "
+                        f"生成={time.time()-t0:.1f}s 拼接={time.time()-t1:.1f}s "
+                        f"归一化=跳过(无ffmpeg)"
+                    )
+                log_line(msg)
+                if not args.verbose:
+                    final_dur = wav_duration_s(final_path)
+                    emit_above(
+                        f"[文本完成] {os.path.basename(txt)} 时长={final_dur:.2f}s "
+                        f"用时={time.time()-text_start_wall:.1f}s 输出={os.path.basename(final_path)} "
+                        f"(跳过归一化:无ffmpeg)"
+                    )
+                continue
+
+            normalize_cmd = [
+                sys.executable, normalize_script,
+                "--audio", final_path,
+                "--output", norm_path,
+            ]
+            if not args.verbose:
+                clear_bottom()
+            t2 = time.time()
             if args.verbose:
-                rc = run_cmd(gen_cmd, SCRIPTS_DIR)
+                rc = run_cmd(normalize_cmd, SCRIPTS_DIR)
             else:
-                rc = run_cmd_streaming(gen_cmd, SCRIPTS_DIR, gen_log, handle_gen_line, redraw_bottom)
+                rc = run_cmd_logged(normalize_cmd, SCRIPTS_DIR, norm_log,
+                                    f"[{i}/{len(pending)}] {os.path.basename(txt)} 归一化中")
+            if not args.verbose:
+                clear_bottom()
             if rc != 0:
                 overall_rc = 1
-                msg = f"[FAIL] 生成失败: {os.path.basename(txt)} rc={rc} 耗时={time.time()-t0:.1f}s log={gen_log}"
+                msg = f"[FAIL] 归一化失败: {os.path.basename(txt)} rc={rc} 耗时={time.time()-t2:.1f}s log={norm_log}"
+                log_line(msg)
+                if not args.verbose:
+                    emit_above(msg)
+                if not args.continue_on_error:
+                    break
+                continue
+            if not valid_media_file(norm_path):
+                overall_rc = 1
+                msg = f"[FAIL] 归一化完成但输出无效: {norm_path}"
                 log_line(msg)
                 if not args.verbose:
                     emit_above(msg)
@@ -568,50 +799,23 @@ def main():
                     break
                 continue
 
-            merge_cmd = [
-                sys.executable, merge_script,
-                "--dir", seg_dir,
-                "--out", final_path,
-            ]
-            if not args.verbose:
-                clear_bottom()
-            t1 = time.time()
-            if args.verbose:
-                rc = run_cmd(merge_cmd, SCRIPTS_DIR)
-            else:
-                rc = run_cmd_logged(merge_cmd, SCRIPTS_DIR, merge_log,
-                                    f"[{i}/{len(pending)}] {os.path.basename(txt)} 拼接中")
-            if not args.verbose:
-                clear_bottom()
-            if rc != 0:
-                overall_rc = 1
-                msg = f"[FAIL] 拼接失败: {os.path.basename(txt)} rc={rc} 耗时={time.time()-t1:.1f}s log={merge_log}"
-                log_line(msg)
-                if not args.verbose:
-                    emit_above(msg)
-                if not args.continue_on_error:
-                    break
-                continue
-            if not valid_wav(final_path):
-                overall_rc = 1
-                msg = f"[FAIL] 拼接完成但最终音频无效: {final_path}"
-                log_line(msg)
-                if not args.verbose:
-                    emit_above(msg)
-                if not args.continue_on_error:
-                    break
-                continue
             ok_count += 1
-            msg = (
-                f"[OK] {os.path.basename(txt)} -> {os.path.basename(final_path)} "
-                f"生成={time.time()-t0:.1f}s 拼接={time.time()-t1:.1f}s"
-            )
+            if skip_gen_merge:
+                msg = (
+                    f"[OK] {os.path.basename(txt)} -> {os.path.basename(norm_path)} "
+                    f"复用WAV={os.path.basename(final_path)} 归一化={time.time()-t2:.1f}s"
+                )
+            else:
+                msg = (
+                    f"[OK] {os.path.basename(txt)} -> {os.path.basename(norm_path)} "
+                    f"生成={time.time()-t0:.1f}s 拼接={time.time()-t1:.1f}s 归一化={time.time()-t2:.1f}s"
+                )
             log_line(msg)
             if not args.verbose:
                 final_dur = wav_duration_s(final_path)
                 emit_above(
                     f"[文本完成] {os.path.basename(txt)} 时长={final_dur:.2f}s "
-                    f"用时={time.time()-text_start_wall:.1f}s"
+                    f"用时={time.time()-text_start_wall:.1f}s 输出={os.path.basename(norm_path)}"
                 )
     except KeyboardInterrupt:
         overall_rc = 130

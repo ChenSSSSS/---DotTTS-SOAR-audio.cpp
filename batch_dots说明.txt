@@ -1,65 +1,93 @@
 批处理总脚本 批量总脚本.bat / batch_dots.py 使用说明
 ================================================
 
-一键流程
+默认流程
 --------
-扫描 文本文件夹 下所有 .txt，按文件名数字编号排序；
-根据 输出文件夹 根目录中已有的最终音频判断哪些文本已生成，自动跳过；
-对未生成的文本逐个执行：
-  1) gen_dotts.py 生成分段短音频和 plan.json
-  2) merge_dotts_lufs.py 拼接为最终 -lufs.wav
+扫描 文本文件夹 下所有 .txt，按文件名数字编号排序；默认逐篇执行：
+  1) gen_dotts.py         生成分段短音频和 plan.json
+  2) merge_dotts_lufs.py  拼接为 <编号-名称>-lufs.wav（轻量逐段增益）
+  3) normalize_audio.py   两遍 loudnorm 调响度 -> <编号-名称>-lufs_normalized.m4a
 全部完成或失败后写批量日志。
-默认终端：每篇开始显示文本头、计划和 server 启动信息；底部单行实时刷新当前
-文本/段编号、当前段耗时和当前文本耗时；完成段向上显示编号/时长/用时；完成后
-向上显示文本名/音频时长/总用时。完整子脚本输出保存在 logs\gen.log、logs\merge.log，
-加 --verbose 可展开查看。
+
+跳过与断点复用
+--------------
+- 已有有效 <编号-名称>-lufs_normalized.m4a（含兼容旧命名）：整篇跳过；
+- 只有有效最终 WAV、但没有归一化 m4a：跳过生成和拼接，只补跑归一化；
+- 两者都没有：完整执行 生成→拼接→调响度；
+- --force 忽略已有归一化音频/最终 WAV/视频，重新执行对应阶段；
+- --dry-run 只显示每篇将执行哪些阶段，不创建目录、不写文件。
+
+默认终端显示
+------------
+每篇开始显示文本头、计划 plan 和 server 启动信息；生成时底部单行实时刷新当前
+文本/段编号、当前段耗时和当前文本耗时；完成段向上显示编号/时长/用时；拼接和
+归一化显示单行阶段进度；完成后向上显示文本名/音频时长/总用时/输出 m4a。
+完整子脚本输出保存在：
+  _work\<文本名>\logs\gen.log
+  _work\<文本名>\logs\merge.log
+  _work\<文本名>\logs\normalize.log
+加 --verbose 可在终端展开查看。
+
+--video-only 模式
+------------------
+只批量调用 make_video.py，把已有归一化音频合成视频；不生成、不拼接、不调响度。
+每篇查找：
+  输出文件夹\<编号-名称>-lufs_normalized.m4a（兼容旧无编号命名）
+调用：
+  make_video.py --image <图片> --audio <归一化m4a> --output <编号-名称>.mp4
+- 视频输出：输出文件夹\<编号-名称>.mp4
+- 已有同名 MP4 默认跳过，--force 可覆盖
+- 缺少归一化 m4a 的文本跳过并统计数量
+- 图片默认 打包\迷雾与山-720P.png，可用 --image 指定
+- 视频日志：_work\<文本名>\logs\video.log
+- 批量总日志：_work\logs\batch_video_YYYYMMDD_HHMMSS.log
 
 目录结构
 --------
 文本文件夹\                 存放待生成的正式文本（当前 40 个 txt）
-输出文件夹\                 最终生成的 *-lufs.wav
+输出文件夹\                 最终 *-lufs.wav、*-lufs_normalized.m4a、--video-only 的 *.mp4
 参考文件夹\                 参考音频与参考文本
 audio.cpp工具\              audio.cpp 工具及运行库（不包含 models 模型文件夹）
 输出文件夹\_work\<文本名>\segments\   中间短音频、plan.json、运行汇总
-输出文件夹\_work\<文本名>\logs\       生成/server/失败日志
-输出文件夹\_work\logs\                 批量总日志 batch_*.log
+输出文件夹\_work\<文本名>\logs\       生成/拼接/归一化/视频/失败日志
+输出文件夹\_work\logs\                 批量总日志 batch_*.log / batch_video_*.log
 
-最终音频命名
-------------
-最终音频自动加 4 位补零编号：编号 + "-" + 去掉编号后的文本名 + "-lufs.wav"
-  01-迷雾之子-卷一-楔子.txt -> 0001-迷雾之子-卷一-楔子-lufs.wav
-  09-迷雾之子-卷一-第1章-第08节.txt -> 0009-迷雾之子-卷一-第1章-第08节-lufs.wav
-  01-示例.txt -> 0001-示例-lufs.wav
-检测到以下任一有效 WAV 时会视为已完成并跳过：
-  输出文件夹\<4位编号-名称>-lufs.wav
-  输出文件夹\<4位编号-名称>.wav
-  输出文件夹\<旧无编号名称>-lufs.wav（兼容旧文件）
-  输出文件夹\<旧无编号名称>.wav
-脚本只检查 输出文件夹 根目录，旧目录里的音频不会被自动识别。
+命名规则
+--------
+4 位补零编号 + "-" + 去掉编号后的文本名：
+  01-迷雾之子-卷一-楔子.txt
+    -> 0001-迷雾之子-卷一-楔子-lufs.wav
+    -> 0001-迷雾之子-卷一-楔子-lufs_normalized.m4a
+    -> 0001-迷雾之子-卷一-楔子.mp4（--video-only）
+  09-迷雾之子-卷一-第1章-第08节.txt
+    -> 0009-...-lufs.wav
+    -> 0009-...-lufs_normalized.m4a
+    -> 0009-....mp4
+WAV 兼容旧无编号 <名称>-lufs.wav / <名称>.wav。
 
 运行前必须准备
 --------------
 1) Windows x64；
-2) 支持 Vulkan 的显卡驱动（Vulkan 运行环境由显卡驱动提供）；
+2) 支持 Vulkan 的显卡驱动；
 3) Python 3；merge 脚本需要 numpy（pip install numpy）；
-4) 模型文件放到：
-   models\DotTTS-SOAR-GGUF\dots-tts-soar-q8_0.gguf
-   包内不包含模型；也可在命令行传 --model 指定其他位置；
-5) audio.cpp工具 内已包含程序所需 DLL（VC++ 运行库、ggml DLL 等）；
-6) ffmpeg 不是必需，可不安装；有 ffmpeg 时拼接脚本会多做一次 ebur128 复测。
+4) 模型文件放到：models\DotTTS-SOAR-GGUF\dots-tts-soar-q8_0.gguf；
+5) audio.cpp工具 内含所需 DLL；
+6) 默认流程需要 PATH 中有 ffmpeg（normalize_audio.py 调响度）；
+7) --video-only 需要 PATH 中有 ffmpeg 和 ffprobe，并准备好静态图片。
 
-注意：本目录根下的三个 *.说明.txt 只是使用说明，不要放进 文本文件夹，
+注意：本目录根下的 *.说明.txt 只是使用说明，不要放进 文本文件夹，
 否则会被批量脚本当成待朗读文本。
 
 常用运行方式
 ------------
 双击 批量总脚本.bat，或在本目录打开命令行：
-  批量总脚本.bat
-  python batch_dots.py --dry-run          # 只查看哪些要生成/跳过
-  python batch_dots.py --limit 1          # 只处理第一个缺失文本
-  python batch_dots.py --continue-on-error # 某篇失败继续后面的
-  python batch_dots.py --force            # 忽略已有最终音频重新处理
-  python batch_dots.py --verbose          # 显示完整子脚本终端输出
+  python batch_dots.py --dry-run              # 只查看每篇要执行的阶段
+  python batch_dots.py --limit 1              # 只处理第一篇待处理文本
+  python batch_dots.py --continue-on-error    # 某篇失败继续后面的
+  python batch_dots.py --force                # 忽略已有结果重新处理
+  python batch_dots.py --verbose              # 显示完整子脚本输出
+  python batch_dots.py --video-only --dry-run # 只看哪些视频待合成
+  python batch_dots.py --video-only --image "迷雾与山-720P.png"
 
 默认参数
 --------
@@ -71,3 +99,4 @@ transport：server
 max_tokens 上限：256
 reference_cache_slots：1
 progress：single
+图片：迷雾与山-720P.png（仅 --video-only 使用）
